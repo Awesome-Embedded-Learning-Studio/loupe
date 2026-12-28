@@ -12,6 +12,8 @@ import {
   unpackExit,
   ExitKind,
   type EngineExports,
+  engineCapabilities,
+  type EngineCapabilities,
   type EngineVersion,
   type RunStatus,
 } from './abi'
@@ -29,26 +31,44 @@ export interface RunOutcome extends RunStatus {
   retired: number
 }
 
+/** Serial policy belongs to the guest program, not its image format. */
+export interface SerialOptions {
+  lineEnding?: 'cr' | 'lf'
+}
+
+type SnapshotExports = Required<
+  Pick<EngineExports, 'mf_snapshot_format_version' | 'mf_snapshot' | 'mf_restore'>
+>
+
 export class LoupeMachine {
   private readonly handle: number
+  readonly capabilities: Readonly<EngineCapabilities>
   private destroyed = false
 
   private constructor(
     private readonly engine: EngineExports,
     handle: number,
+    private readonly serial: SerialOptions,
   ) {
     this.handle = handle
+    this.capabilities = Object.freeze(engineCapabilities(engine))
   }
 
   /** The default instance (lazy, never destroyed); single-machine pages use this. */
-  static default(engine: EngineExports): LoupeMachine {
-    return new LoupeMachine(engine, 0)
+  static default(engine: EngineExports, serial: SerialOptions = {}): LoupeMachine {
+    return new LoupeMachine(engine, 0, serial)
   }
 
   /** A standalone instance; must be destroyed. Zero `ramSize`/`window` select the artifact defaults. */
-  static create(engine: EngineExports, ramSize = 0, window = 0): LoupeMachine {
+  static create(
+    engine: EngineExports,
+    ramSize = 0,
+    window = 0,
+    serial: SerialOptions = {},
+  ): LoupeMachine {
     const handle = engine.mf_instance_create(ramSize, window)
-    return new LoupeMachine(engine, handle)
+    if (handle === 0) throw new Error('The engine refused the requested RAM size or window.')
+    return new LoupeMachine(engine, handle, serial)
   }
 
   /** Artifact-level info (shared by all instances). */
@@ -56,8 +76,17 @@ export class LoupeMachine {
     return decodeEngineVersion(this.engine.mf_engine_version())
   }
 
+  get guestRamBase(): number {
+    return (this.engine.mf_guest_ram_base?.() ?? 0) >>> 0
+  }
+
+  private snapshotEngine(): SnapshotExports {
+    if (!this.capabilities.snapshots) throw new Error('This engine does not support snapshots.')
+    return this.engine as SnapshotExports
+  }
+
   get snapshotFormatVersion(): number {
-    return this.engine.mf_snapshot_format_version()
+    return this.snapshotEngine().mf_snapshot_format_version()
   }
 
   get guestRamSize(): number {
@@ -78,7 +107,7 @@ export class LoupeMachine {
   /** Current RIP, read as two halves. */
   get rip(): number {
     this.use()
-    return (this.engine.mf_rip_low() >>> 0) + this.engine.mf_rip_high() * 0x1_0000_0000
+    return (this.engine.mf_rip_low() >>> 0) + (this.engine.mf_rip_high() >>> 0) * 0x1_0000_0000
   }
 
   private use(): void {
@@ -97,7 +126,7 @@ export class LoupeMachine {
   /** Copy an image into the engine heap; the caller keeps the pointer. */
   upload(bytes: Uint8Array): number {
     this.assertAlive()
-    const ptr = this.engine.malloc(bytes.length)
+    const ptr = this.engine.malloc(bytes.length) >>> 0
     if (ptr === 0) {
       throw new Error(`malloc(${bytes.length}) failed: engine heap exhausted.`)
     }
@@ -116,13 +145,28 @@ export class LoupeMachine {
    * pages yield to the main thread between uploads.
    */
   bootUploaded(kernelPtr: number, kernelLen: number, diskPtr: number, diskLen: number): void {
+    try {
+      this.use()
+      if (!this.engine.mf_boot_cinux) throw new Error('Engine does not export mf_boot_cinux.')
+      if (this.engine.mf_boot_cinux(kernelPtr, kernelLen, diskPtr, diskLen) !== 1) {
+        throw new BootRefusedError()
+      }
+    } finally {
+      this.release(kernelPtr)
+      this.release(diskPtr)
+    }
+  }
+
+  /** Boot a standalone ELF through the selected engine's loader. */
+  bootElf(elf: Uint8Array): void {
     this.use()
-    const ok = this.engine.mf_boot_cinux(kernelPtr, kernelLen, diskPtr, diskLen)
-    // Once accepted, the heap copies are dead weight.
-    this.engine.free(kernelPtr)
-    this.engine.free(diskPtr)
-    if (ok !== 1) {
-      throw new BootRefusedError()
+    if (!this.engine.mf_boot_elf) throw new Error('Engine does not export mf_boot_elf.')
+    if (elf.length === 0) throw new BootRefusedError('elf')
+    const ptr = this.upload(elf)
+    try {
+      if (this.engine.mf_boot_elf(ptr, elf.length) !== 1) throw new BootRefusedError('elf')
+    } finally {
+      this.release(ptr)
     }
   }
 
@@ -143,10 +187,11 @@ export class LoupeMachine {
    */
   snapshot(): Uint8Array {
     this.use()
-    const need = Number(this.engine.mf_snapshot(0, 0))
+    const engine = this.snapshotEngine()
+    const need = Number(engine.mf_snapshot(0, 0))
     const ptr = this.engine.malloc(need)
     try {
-      const written = Number(this.engine.mf_snapshot(ptr, need))
+      const written = Number(engine.mf_snapshot(ptr, need))
       if (written === 0) {
         throw new Error('The engine failed to write the snapshot.')
       }
@@ -174,6 +219,7 @@ export class LoupeMachine {
    */
   restore(bytes: Uint8Array): void {
     this.use()
+    const engine = this.snapshotEngine()
     const { header, blob } = parseSnapshot(bytes)
     const mismatch = snapshotMismatch(header, this.versionTriple())
     if (mismatch !== null) {
@@ -181,7 +227,7 @@ export class LoupeMachine {
     }
     const ptr = this.upload(blob)
     try {
-      const rc = this.engine.mf_restore(ptr, blob.length)
+      const rc = engine.mf_restore(ptr, blob.length)
       if (rc !== 0) {
         throw new Error(`Engine refused to restore the snapshot (reason ${rc - 1}).`)
       }
@@ -192,8 +238,15 @@ export class LoupeMachine {
 
   /** One-shot boot (small images and tests; large images go through upload + bootUploaded). */
   boot(images: CinuxImages): void {
+    if (!this.capabilities.bootCinux) throw new Error('Engine does not export mf_boot_cinux.')
     const kernelPtr = this.upload(images.kernel)
-    const diskPtr = this.upload(images.disk)
+    let diskPtr: number
+    try {
+      diskPtr = this.upload(images.disk)
+    } catch (error) {
+      this.release(kernelPtr)
+      throw error
+    }
     this.bootUploaded(kernelPtr, images.kernel.length, diskPtr, images.disk.length)
   }
 
@@ -221,8 +274,9 @@ export class LoupeMachine {
    */
   readConsole(printed: number): { text: string; printed: number } {
     this.use()
-    const cap = 1 << 16
-    const dst = this.engine.malloc(cap)
+    const total = Number(this.engine.mf_serial_tx())
+    const cap = Math.max(1 << 16, total)
+    const dst = this.engine.malloc(cap) >>> 0
     if (dst === 0) {
       throw new Error(`readConsole: malloc(${cap}) failed.`)
     }
@@ -241,22 +295,19 @@ export class LoupeMachine {
     }
   }
 
-  /** Queue bytes on the COM1 receive side; the serial line ends lines with CR. */
+  /** TermConsole sends CR for Enter. Keep legacy input unchanged unless LF is requested. */
   injectSerial(text: string, lineEnd = false): void {
     this.use()
-    for (const char of text) {
-      this.engine.mf_inject_serial(char.codePointAt(0) ?? 0)
-    }
-    if (lineEnd) {
-      this.engine.mf_inject_serial(0x0d)
-    }
+    const lf = this.serial.lineEnding === 'lf'
+    const line = lf ? text.replace(/\r\n?/g, '\n') : text
+    for (const byte of new TextEncoder().encode(line)) this.engine.mf_inject_serial(byte)
+    if (lineEnd) this.engine.mf_inject_serial(lf ? 0x0a : 0x0d)
   }
 
   /**
    * Guest-physical memory access (expectation checks in judging).
-   * Instances created with `window = 0` share the artifact's default
-   * guest window: memory is visible across them by design, and only cpu
-   * state is per-instance. Distinct windows need distinct `window` bases.
+   * Cinux instances with window zero share RAM. Each cppos instance has
+   * private RAM starting at guestRamBase, not a direct linear-memory window.
    */
   writeGuest(paddr: number, bytes: Uint8Array): boolean {
     this.use()

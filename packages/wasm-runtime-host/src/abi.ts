@@ -35,10 +35,14 @@ export enum ExitKind {
   Fault = 6,
 }
 
-/**
- * All engine exports. Numbers follow the wasm boundary: i32/u32 as `number`,
- * u64 as `bigint`.
- */
+/** Independent operations, not guesses about the guest ISA or operating system. */
+export interface EngineCapabilities {
+  bootElf: boolean
+  bootCinux: boolean
+  snapshots: boolean
+}
+
+/** Common ABI v1 surface. i32/u32 use number, u64 uses bigint. */
 export interface EngineExports {
   memory: WebAssembly.Memory
   /** Reactor contract: call once after instantiation to run static constructors. */
@@ -50,8 +54,6 @@ export interface EngineExports {
   mf_abi_version: () => number
   /** Engine version; packing see `decodeEngineVersion`. */
   mf_engine_version: () => number
-  /** Snapshot format version, for both writing and reading. */
-  mf_snapshot_format_version: () => number
   /** Guest RAM size in bytes; the layout belongs to the artifact, not to an instance. */
   mf_guest_ram_size: () => number
   /** Linear framebuffer: guest-physical base and length. */
@@ -61,8 +63,6 @@ export interface EngineExports {
   mf_reset: (entry: number, stackTop: number) => void
   /** Run at most `maxInstructions`; returns a packed exit (kind in the low byte). */
   mf_run: (maxInstructions: bigint) => bigint
-  /** Boot Cinux from wasm-heap pointers; returns 1 accepted, 0 refused. */
-  mf_boot_cinux: (kernelPtr: number, kernelLen: number, diskPtr: number, diskLen: number) => number
   mf_write_guest: (paddr: number, src: number, len: number) => number
   mf_peek32: (paddr: number) => number
 
@@ -74,17 +74,31 @@ export interface EngineExports {
   mf_icount: () => bigint
   mf_rip_low: () => number
   mf_rip_high: () => number
-  mf_set_rip: (rip: bigint) => void
-
-  /** Write a snapshot blob to `dst` (wasm pointer). Returns bytes written, or the needed length when `cap` is too small (nothing is written then). */
-  mf_snapshot: (dst: number, cap: number) => bigint
-  /** Restore from `src` (wasm pointer). Returns 0 on success, else the SnapshotError ordinal + 1. */
-  mf_restore: (src: number, len: number) => number
 
   mf_instance_create: (ramSize: number, window: number) => number
   mf_instance_use: (handle: number) => number
   /** Destroy an instance; the default instance is ignored. */
   mf_instance_destroy: (handle: number) => void
+
+  /** Optional ABI extensions. An artifact may support either or both loaders. */
+  mf_boot_cinux?: (kernelPtr: number, kernelLen: number, diskPtr: number, diskLen: number) => number
+  mf_boot_elf?: (kernelPtr: number, kernelLen: number) => number
+  mf_guest_ram_base?: () => number
+  mf_set_rip?: (rip: bigint) => void
+  mf_snapshot_format_version?: () => number
+  mf_snapshot?: (dst: number, cap: number) => bigint
+  mf_restore?: (src: number, len: number) => number
+}
+
+export function engineCapabilities(engine: EngineExports): EngineCapabilities {
+  return {
+    bootElf: typeof engine.mf_boot_elf === 'function',
+    bootCinux: typeof engine.mf_boot_cinux === 'function',
+    snapshots:
+      typeof engine.mf_snapshot_format_version === 'function' &&
+      typeof engine.mf_snapshot === 'function' &&
+      typeof engine.mf_restore === 'function',
+  }
 }
 
 /** Imports a reactor artifact needs (wasi stubs + emscripten growth notice). */

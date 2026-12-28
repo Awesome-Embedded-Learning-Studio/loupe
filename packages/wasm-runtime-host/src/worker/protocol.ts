@@ -5,7 +5,8 @@
  * carrying the same id; events without an id (`feed`, `progress`,
  * `paused`) are notifications streamed while a run is active.
  */
-import type { EngineVersion } from '../abi'
+import type { EngineVersion, EngineCapabilities } from '../abi'
+import type { SerialOptions } from '../machine'
 import type { SnapshotHeader } from '../snapshot'
 import type { JudgeStep, StepResult } from '../judge'
 
@@ -13,7 +14,8 @@ import type { JudgeStep, StepResult } from '../judge'
 export type StopReport = { kind: string; code: number; rip: number } | null
 
 export type EngineRequest =
-  | { id: number; type: 'load'; engineUrl: string }
+  | { id: number; type: 'load'; engineUrl: string; serial?: SerialOptions }
+  | { id: number; type: 'bootElf'; elf: Uint8Array | string }
   | {
       id: number
       type: 'boot'
@@ -39,6 +41,8 @@ export type EngineEvent =
       type: 'loaded'
       abiVersion: number
       engine: EngineVersion
+      capabilities: EngineCapabilities
+      ramBase: number
       ramSize: number
     }
   | { id: number; type: 'booted'; fromCache: { kernel: boolean; disk: boolean } }
@@ -59,6 +63,7 @@ export type EngineEvent =
 export type RepliedRequest = {
   load: Extract<EngineEvent, { type: 'loaded' }>
   boot: Extract<EngineEvent, { type: 'booted' }>
+  bootElf: Extract<EngineEvent, { type: 'booted' }>
   run: Extract<EngineEvent, { type: 'started' }>
   pause: Extract<EngineEvent, { type: 'pausing' }>
   inject: Extract<EngineEvent, { type: 'injected' }>

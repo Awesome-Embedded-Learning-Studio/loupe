@@ -1,0 +1,19 @@
+[
+  {
+    "id": "cinux",
+    "label": "Cinux · x86-64",
+    "engine": "./engine.wasm",
+    "kernel": "./kernel.bin",
+    "disk": "./ext2.img",
+    "serial": { "lineEnding": "cr" },
+    "judge": { "input": "echo loupe-judge-demo", "lineEnd": true, "expect": "loupe-judge-demo" }
+  },
+  {
+    "id": "cppos-virt",
+    "label": "cppos · RV64",
+    "engine": "./engine-rv64.wasm",
+    "elf": "./kernel.elf",
+    "serial": { "lineEnding": "lf" },
+    "judge": { "input": "hello", "lineEnd": true, "expect": "hello from user" }
+  }
+]

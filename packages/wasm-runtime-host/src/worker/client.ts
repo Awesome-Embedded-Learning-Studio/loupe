@@ -14,6 +14,7 @@ import type {
   StopReport,
 } from './protocol'
 import type { JudgeStep } from '../judge'
+import type { SerialOptions } from '../machine'
 
 export interface EngineClientPort {
   postMessage(data: unknown): void
@@ -61,8 +62,8 @@ export class EngineClient {
   }
 
   /** Load and validate the engine artifact inside the worker. */
-  load(engineUrl: string): Promise<RepliedRequest['load']> {
-    return this.request('load', { engineUrl })
+  load(engineUrl: string, serial?: SerialOptions): Promise<RepliedRequest['load']> {
+    return this.request('load', { engineUrl, serial })
   }
 
   /** Boot from image bytes uploaded to the worker. */
@@ -73,6 +74,11 @@ export class EngineClient {
   /** Boot from URLs, fetched and cached inside the worker. */
   bootUrls(kernelUrl: string, diskUrl: string): Promise<RepliedRequest['boot']> {
     return this.request('boot', { kernelUrl, diskUrl })
+  }
+
+  /** Boot an ELF from bytes or a cached URL, without a disk. */
+  bootElf(elf: Uint8Array | string): Promise<RepliedRequest['bootElf']> {
+    return this.request('bootElf', { elf })
   }
 
   /** Start a continuous run; feeds stream through `onFeed` until paused or stopped. */

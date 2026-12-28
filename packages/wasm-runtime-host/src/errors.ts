@@ -25,10 +25,14 @@ export class AbiMismatchError extends LoupeError {
   }
 }
 
-/** The engine refused to boot the given image pair. */
+/** The selected boot entry refused its image. */
 export class BootRefusedError extends LoupeError {
-  constructor() {
-    super('The engine refused this image pair: kernel.bin header invalid or oversized.')
+  constructor(format: 'cinux' | 'elf' = 'cinux') {
+    super(
+      format === 'elf'
+        ? 'The engine refused this ELF. Check the target architecture and load addresses.'
+        : 'The engine refused this image pair: kernel.bin header invalid or oversized.',
+    )
   }
 }
 
