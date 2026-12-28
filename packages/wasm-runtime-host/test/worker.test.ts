@@ -5,7 +5,8 @@ import { EngineClient, type EngineClientHandlers } from '../src/worker/client'
 import { EngineWorkerLogic } from '../src/worker/engine-worker'
 import type { EngineEvent, EngineRequest } from '../src/worker/protocol'
 import { SNAPSHOT_ENGINE_NAME } from '../src/snapshot'
-import { DISK_PATH, ENGINE_PATH, KERNEL_PATH } from './assets'
+import { MemoryCacheBackend } from '../src/assets'
+import { CPPOS_ELF_PATH, DISK_PATH, ENGINE_PATH, KERNEL_PATH, RV64_ENGINE_PATH } from './assets'
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -45,6 +46,89 @@ function makeClient(
 }
 
 describe('engine worker protocol (skipped without a local engine.wasm)', () => {
+  it.skipIf(!ENGINE_PATH)('refuses ELF boot before downloading with a Cinux engine', async () => {
+    const urls: string[] = []
+    const { client } = makeClient(
+      {
+        fetchImpl: async (url) => {
+          urls.push(String(url))
+          return new Response(new Uint8Array(await readFile(ENGINE_PATH!)))
+        },
+      },
+      {},
+    )
+    expect((await client.load('engine.wasm')).capabilities.bootCinux).toBe(true)
+    await expect(client.bootElf('kernel.elf')).rejects.toThrow('mf_boot_elf')
+    expect(urls).toEqual(['engine.wasm'])
+    client.terminate()
+  })
+
+  it.skipIf(!RV64_ENGINE_PATH || !CPPOS_ELF_PATH)(
+    'boots ch13 by URL and bytes, then returns Exit after an interactive run',
+    async () => {
+      const urls: string[] = []
+      const turns: Array<() => void> = []
+      const elf = new Uint8Array(await readFile(CPPOS_ELF_PATH!))
+      let text = ''
+      let stopped = ''
+      let paused = false
+      const { client } = makeClient(
+        {
+          backend: new MemoryCacheBackend(),
+          fetchImpl: async (url) => {
+            urls.push(String(url))
+            return new Response(
+              url === 'engine' ? new Uint8Array(await readFile(RV64_ENGINE_PATH!)) : elf,
+            )
+          },
+          schedule: (fn) => turns.push(fn),
+        },
+        {
+          onFeed: (feed) => {
+            text += feed.text
+            if (feed.stopped) stopped = `${feed.stopped.kind}:${feed.stopped.code}`
+          },
+          onPaused: () => {
+            paused = true
+          },
+        },
+      )
+      const advance = (done: () => boolean) => {
+        for (let i = 0; i < 100 && !done(); i++) turns.shift()?.()
+        expect(done(), text).toBe(true)
+      }
+      expect(await client.load('engine', { lineEnding: 'lf' })).toMatchObject({
+        capabilities: { bootElf: true, bootCinux: false, snapshots: false },
+        ramBase: 0x80000000,
+        ramSize: 128 << 20,
+      })
+      await expect(client.bootUrls('kernel', 'disk')).rejects.toThrow('mf_boot_cinux')
+      await expect(client.bootElf(new Uint8Array([1]))).rejects.toThrow('ELF')
+      expect((await client.bootElf('ch13.elf')).fromCache).toEqual({ kernel: false, disk: false })
+      expect((await client.bootElf('ch13.elf')).fromCache).toEqual({ kernel: true, disk: false })
+      expect(urls).toEqual(['engine', 'ch13.elf'])
+      expect((await client.run()).type).toBe('started')
+      advance(() => text.endsWith('cppos> '))
+      expect((await client.pause()).type).toBe('pausing')
+      advance(() => paused)
+      await expect(client.save()).rejects.toThrow('support snapshots')
+      expect(
+        (await client.judge([{ input: 'hello', lineEnd: true, expect: 'hello from user' }])).ok,
+      ).toBe(true)
+      await client.bootElf(elf)
+      text = ''
+      await client.run()
+      advance(() => text.endsWith('cppos> '))
+      expect((await client.inject('fault kernel\r')).type).toBe('injected')
+      advance(() => text.includes('exit 141'))
+      await client.inject('exit', true)
+      advance(() => stopped !== '')
+      expect(stopped).toBe('Exit:0')
+      expect(text).toContain('all processes reaped, free pages: 256')
+      client.terminate()
+    },
+  )
+
   it.skipIf(!ENGINE_PATH)(
     'loads, boots by bytes, streams feeds, and answers an injection',
     async () => {

@@ -13,11 +13,13 @@ export {
   decodeEngineVersion,
   unpackExit,
   type EngineExports,
+  type EngineCapabilities,
+  engineCapabilities,
   type EngineVersion,
   type RunStatus,
 } from './abi'
 export { loadEngine, type EngineLoadOptions } from './loader'
-export { LoupeMachine, type CinuxImages, type RunOutcome } from './machine'
+export { LoupeMachine, type CinuxImages, type RunOutcome, type SerialOptions } from './machine'
 export { stepFeed, runUntil, type FeedStep, type FeedOptions } from './feed'
 export {
   LoupeError,

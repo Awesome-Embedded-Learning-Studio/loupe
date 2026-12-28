@@ -27,3 +27,16 @@ export const KERNEL_PATH =
 
 export const DISK_PATH =
   process.env.LOUPE_CINUX_DISK ?? join(repoRoot, '..', 'Cinux/build/boot/ext2.img')
+
+export const RV64_ENGINE_PATH = [
+  process.env.LOUPE_RV64_WASM,
+  join(repoRoot, 'demo/public/engine-rv64.wasm'),
+  join(repoRoot, '..', 'micro-forge/build-wasm-rv64/engine-rv64.wasm'),
+].find((p): p is string => !!p && existsSync(p))
+
+// Interactive tests require a ch13 kernel, not an arbitrary local chapter.
+export const CPPOS_ELF_PATH = [
+  process.env.LOUPE_CPPOS_ELF,
+  join(repoRoot, '..', 'micro-forge/build-cppos/ch13-isolation/kernel.elf'),
+  join(repoRoot, 'demo/public/kernel.elf'),
+].find((p): p is string => !!p && existsSync(p))

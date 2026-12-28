@@ -72,7 +72,27 @@ manifest 是一份静态 JSON，构建期生成，描述引擎和若干内核/�
 }
 ```
 
-拉 manifest、下载、引导、暂停恢复这些流程和机器生命周期都在组件里，站点只出 manifest 地址和 worker 工厂两样。引擎、内核、磁盘资产按 URL 分发，不走 npm。
+每个预设可以指定自己的 `engine`，省略时沿用顶层引擎。启动材料二选一：`kernel` 和 `disk` 配对使用，或单独提供 `elf`。`id` 和 `label` 只用于选择和显示。下面的例子可以追加到上面清单的 `presets` 数组中。发布时按实际文件生成大小和摘要。
+
+```json
+{
+  "id": "isolation",
+  "label": "cppos 第十三章",
+  "engine": {
+    "url": "/lab/engine-rv64.wasm",
+    "bytes": 23194,
+    "md5": "5cd1e2527db6e8f7b0308cd2e9c4d530"
+  },
+  "elf": {
+    "url": "/lab/ch13/kernel.elf",
+    "bytes": 309928,
+    "md5": "038cbe43b83086acd521e1898d869990"
+  },
+  "serial": { "lineEnding": "lf" }
+}
+```
+
+组件只加载当前预设的引擎和镜像。切换运行中的预设会终止旧 worker 并清空终端。正常关机后可以重新启动，只有暂停后才能继续。资源缓存按 URL 区分，更新文件时请使用带版本的 URL。
 
 ## 进阶：自己拼界面
 

@@ -11,11 +11,11 @@
 import type { EngineExports } from '../abi'
 import { stepFeed } from '../feed'
 import { loadEngine } from '../loader'
-import { LoupeMachine } from '../machine'
+import { LoupeMachine, type SerialOptions } from '../machine'
 import { loadAsset, type CacheBackend } from '../assets'
 import { judgeSerial } from '../judge'
 import { parseSnapshot } from '../snapshot'
-import type { EngineEvent, EngineRequest, RepliedRequest, RequestKind } from './protocol'
+import type { EngineEvent, EngineRequest, RepliedRequest } from './protocol'
 
 /** Scheduler for the gaps between run turns; injectable for tests. */
 export type TurnScheduler = (run: () => void) => void
@@ -63,9 +63,10 @@ export class EngineWorkerLogic {
   private async dispatch(request: EngineRequest): Promise<void> {
     switch (request.type) {
       case 'load':
-        await this.load(request.id, request.engineUrl)
+        await this.load(request.id, request.engineUrl, request.serial)
         break
       case 'boot':
+      case 'bootElf':
         await this.boot(request)
         break
       case 'run':
@@ -73,18 +74,20 @@ export class EngineWorkerLogic {
         break
       case 'pause':
         this.pauseRequested = true
-        this.reply(request.id, 'pause')
+        this.emit({ id: request.id, type: 'pausing' })
         break
       case 'inject':
         this.requireMachine().injectSerial(request.text, request.lineEnd === true)
-        this.reply(request.id, 'inject')
+        this.emit({ id: request.id, type: 'injected' })
         break
       case 'icount':
         this.emit({ id: request.id, type: 'icount', icount: this.requireMachine().icount })
         break
       case 'reset':
         this.requireMachine().reset(request.entry, request.stackTop)
-        this.reply(request.id, 'reset')
+        this.printed = 0
+        this.stall = 0
+        this.emit({ id: request.id, type: 'reset' })
         break
       case 'save': {
         if (this.running) {
@@ -101,7 +104,7 @@ export class EngineWorkerLogic {
         this.requireMachine().restore(request.bytes)
         this.printed = 0
         this.stall = 0
-        this.reply(request.id, 'restore')
+        this.emit({ id: request.id, type: 'restored' })
         break
       }
       case 'judge': {
@@ -133,7 +136,9 @@ export class EngineWorkerLogic {
     }
   }
 
-  private async load(id: number, engineUrl: string): Promise<void> {
+  private async load(id: number, engineUrl: string, serial?: SerialOptions): Promise<void> {
+    if (this.running || this.judging)
+      throw new Error('Pause the machine before loading another engine.')
     const progress = (loaded: number, total: number): void => {
       this.emit({ type: 'progress', which: 'engine', loaded, total })
     }
@@ -157,7 +162,7 @@ export class EngineWorkerLogic {
       if (hit.fromCache) progress(1, 1)
       this.engine = await loadEngine({ bytes: buffer })
     }
-    this.machine = LoupeMachine.default(this.engine)
+    this.machine = LoupeMachine.default(this.engine, serial)
     this.printed = 0
     this.stall = 0
     const reply: RepliedRequest['load'] = {
@@ -165,22 +170,39 @@ export class EngineWorkerLogic {
       type: 'loaded',
       abiVersion: this.engine.mf_abi_version(),
       engine: this.machine.engineVersion,
+      capabilities: this.machine.capabilities,
+      ramBase: this.machine.guestRamBase,
       ramSize: this.machine.guestRamSize,
     }
     this.emit(reply)
   }
 
-  private async boot(request: Extract<EngineRequest, { type: 'boot' }>): Promise<void> {
+  private async boot(request: Extract<EngineRequest, { type: 'boot' | 'bootElf' }>): Promise<void> {
     const machine = this.requireMachine()
-    const kernel = await this.pickImage('kernel', request.kernelUrl, request.kernel)
-    const disk = await this.pickImage('disk', request.diskUrl, request.disk)
-    machine.boot({ kernel: kernel.bytes, disk: disk.bytes })
+    if (this.running || this.judging) throw new Error('Pause the machine before booting.')
+    const fromCache = { kernel: false, disk: false }
+    if (request.type === 'bootElf') {
+      if (!machine.capabilities.bootElf) throw new Error('Engine does not export mf_boot_elf.')
+      const kernel =
+        typeof request.elf === 'string'
+          ? await this.pickImage('kernel', request.elf, undefined)
+          : { bytes: request.elf, fromCache: false }
+      machine.bootElf(kernel.bytes)
+      fromCache.kernel = kernel.fromCache
+    } else {
+      if (!machine.capabilities.bootCinux) throw new Error('Engine does not export mf_boot_cinux.')
+      const kernel = await this.pickImage('kernel', request.kernelUrl, request.kernel)
+      const disk = await this.pickImage('disk', request.diskUrl, request.disk)
+      machine.boot({ kernel: kernel.bytes, disk: disk.bytes })
+      fromCache.kernel = kernel.fromCache
+      fromCache.disk = disk.fromCache
+    }
     this.printed = 0
     this.stall = 0
     this.emit({
       id: request.id,
       type: 'booted',
-      fromCache: { kernel: kernel.fromCache, disk: disk.fromCache },
+      fromCache,
     })
   }
 
@@ -203,14 +225,14 @@ export class EngineWorkerLogic {
 
   private startRun(id: number, budget: number | undefined, maxSteps: number | undefined): void {
     const machine = this.requireMachine()
-    if (this.running) {
+    if (this.running || this.judging) {
       throw new Error('A run is already active; pause it first.')
     }
     this.running = true
     this.pauseRequested = false
     this.budget = budget ?? DEFAULT_BUDGET
     this.turnsLeft = maxSteps ?? Number.POSITIVE_INFINITY
-    this.reply(id, 'run')
+    this.emit({ id, type: 'started' })
     this.turn(machine)
   }
 
@@ -254,10 +276,6 @@ export class EngineWorkerLogic {
   private schedule(run: () => void): void {
     const scheduler = this.options.schedule ?? ((fn) => setTimeout(fn, 0))
     scheduler(run)
-  }
-
-  private reply<K extends RequestKind>(id: number, kind: K): void {
-    this.emit({ id, type: kind } as RepliedRequest[K])
   }
 
   private requireMachine(): LoupeMachine {

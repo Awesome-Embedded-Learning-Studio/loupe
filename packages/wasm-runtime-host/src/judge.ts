@@ -13,7 +13,7 @@ import { ExitKind } from './abi'
 export interface JudgeStep {
   /** Text injected before waiting (typed on the serial line). */
   input?: string
-  /** Append a CR after the input (commands need it). */
+  /** Append the machine's line terminator after the input. */
   lineEnd?: boolean
   /** Console substring or pattern the step waits for. */
   expect: string | RegExp

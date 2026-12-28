@@ -17,6 +17,23 @@ cp ~/Cinux/build/kernel/kernel.bin demo/public/kernel.bin
 cp ~/Cinux/build/boot/ext2.img demo/public/ext2.img
 ```
 
+### cppos
+
+在 loupe 仓库根目录，准备好 [micro-forge 的 RV64 引擎和教学内核](https://github.com/Awesome-Embedded-Learning-Studio/micro-forge/tree/main/example/cppos) 后执行：
+
+```bash
+mkdir -p demo/public
+cp ../micro-forge/build-wasm-rv64/engine-rv64.wasm demo/public/
+cp ../micro-forge/build-cppos/ch13-isolation/kernel.elf demo/public/
+pnpm dev
+```
+
+选择「cppos · RV64」和「URL(缓存)」，点「引导」。出现 `cppos> ` 后输入 `hello`，也可以暂停后点「判题演示」。输入 `exit` 关机。要试其他章节，改选「本地文件」并选择对应的 ELF。前十一章会自行关机，最后两章提供 shell。
+
+演示页从 [presets.json](src/presets.json) 读取可选项、引擎地址、镜像地址、串口设置和判题命令。新章节可以共用引擎地址，换一个 `id`、`label` 和 `elf` 即可。`judge` 可省略。部署到教程站时请用 [LabShell 的资源清单](../packages/ui/README.md)。
+
+### Cinux
+
 两种引导方式:
 
 - **本地文件**:文件选择器读 kernel.bin 与 ext2.img,不经过缓存。

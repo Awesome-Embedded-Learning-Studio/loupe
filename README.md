@@ -22,7 +22,7 @@ pnpm dev         # demo 页，http://127.0.0.1:8090/
 pnpm build
 ```
 
-引擎三件套（`engine.wasm`、`kernel.bin`、`ext2.img`）不进仓，构建与拷贝方式见 [demo/README.md](demo/README.md)。
+引擎和镜像不进仓。Cinux 使用内核与磁盘，cppos 使用单个 RV64 ELF。构建与拷贝方式见 [demo/README.md](demo/README.md)，教程站的清单格式见 [LabShell](packages/ui/README.md)。
 
 ## 许可证
 

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import LabShell from '../src/LabShell.vue'
 import type { LabEngineClient } from '../src/LabShell.vue'
+import type { EngineClientHandlers } from '@aels/wasm-runtime-host'
 
 // import.meta.env.BASE_URL is '/' under vitest, so absolute() yields a
 // full origin-qualified URL; build expectations the same way.
@@ -35,6 +36,9 @@ function fakeClient() {
     bootUrls: vi.fn(async (kernelUrl, diskUrl) => {
       client.calls.push(`boot:${kernelUrl}|${diskUrl}`)
     }),
+    bootElf: vi.fn(async (url) => {
+      client.calls.push(`elf:${url}`)
+    }),
     inject: vi.fn(async (text) => {
       client.calls.push(`inject:${text}`)
     }),
@@ -54,12 +58,14 @@ function fakeClient() {
 function mountShell(props: Record<string, unknown> = {}) {
   const created: Array<LabEngineClient & { calls: string[] }> = []
   const clients = [fakeClient(), fakeClient()]
+  const handlers: EngineClientHandlers[] = []
   const createWorker = vi.fn(() => ({}) as unknown as Worker)
   const wrapper = mount(LabShell, {
     props: {
       manifest: 'lab/lab-assets.json',
       createWorker,
-      createClient: vi.fn((worker: Worker) => {
+      createClient: vi.fn((worker: Worker, callbacks: EngineClientHandlers) => {
+        handlers.push(callbacks)
         expect(worker).toBeDefined()
         const client = clients[created.length] ?? fakeClient()
         created.push(client)
@@ -69,10 +75,69 @@ function mountShell(props: Record<string, unknown> = {}) {
     },
     attachTo: document.body,
   })
-  return { wrapper, created, clients, createWorker }
+  return { wrapper, created, clients, createWorker, handlers }
 }
 
 describe('LabShell', () => {
+  it('uses the preset engine for ELF, treats shutdown as final, and clears old output', async () => {
+    const manifest = {
+      ...MANIFEST,
+      presets: [
+        ...MANIFEST.presets,
+        {
+          id: 'other',
+          label: 'Another guest',
+          serial: { lineEnding: 'lf' },
+          engine: { url: '/lab/alternate' },
+          elf: { url: 'lab/chapter.bin' },
+        },
+      ],
+    }
+    vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => manifest }))
+    const { wrapper, created, handlers } = mountShell({ preset: 'other' })
+    await flushPromises()
+    await wrapper.find('button.primary').trigger('click')
+    await flushPromises()
+    expect(created[0].calls).toEqual([
+      `load:${abs('lab/alternate')}`,
+      `elf:${abs('lab/chapter.bin')}`,
+      'run',
+    ])
+    expect(created[0].load).toHaveBeenCalledWith(abs('lab/alternate'), { lineEnding: 'lf' })
+    handlers[0].onFeed?.({
+      icount: 42,
+      retired: 42,
+      text: 'done',
+      stopped: { kind: 'Exit', code: 0, rip: 0x80200000 },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('已正常关机')
+    expect(wrapper.find('.term').text()).toBe('done')
+    expect(wrapper.findAll('button')[2].element.disabled).toBe(true)
+    await wrapper.find('select').setValue('shell')
+    await wrapper.find('button.primary').trigger('click')
+    await flushPromises()
+    expect(created[0].terminate).toHaveBeenCalledOnce()
+    expect(created[1].bootUrls).toHaveBeenCalledOnce()
+    expect(wrapper.find('.term').text()).toBe('')
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  })
+
+  it('rejects ambiguous asset sets instead of guessing by filename', async () => {
+    const preset = { ...MANIFEST.presets[0], elf: { url: 'lab/other.elf' } }
+    vi.stubGlobal('fetch', async () => ({
+      ok: true,
+      json: async () => ({ ...MANIFEST, presets: [preset] }),
+    }))
+    const { wrapper, createWorker } = mountShell()
+    await flushPromises()
+    expect(wrapper.text()).toContain('镜像清单加载失败')
+    expect(createWorker).not.toHaveBeenCalled()
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  })
+
   it('loads the manifest against the site base and offers presets', async () => {
     const fetchMock = vi.fn(
       async () => ({ ok: true, json: async () => MANIFEST }) as unknown as Response,
