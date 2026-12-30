@@ -26,6 +26,49 @@ describe('TermConsole', () => {
     wrapper.unmount()
   })
 
+  it('edits serial echoes across chunks, styled spans and line boundaries', () => {
+    const { wrapper, vm, term } = mountConsole()
+    vm.push('cppos> \x1b[31mlxx\x1b[0m')
+    vm.push('\b')
+    vm.push(' ')
+    vm.push('\b\b \bs\r\n\b \b')
+    expect(term().textContent).toBe('cppos> ls\r\n')
+    expect(term().querySelector('span')?.textContent).toBe('l')
+    wrapper.unmount()
+  })
+
+  it('replays erasures when the history window slides', () => {
+    const { wrapper, vm, term } = mountConsole()
+    vm.push('a'.repeat(WINDOW + PAGE) + 'cppos> lx\b \bs')
+    expect(term().textContent?.endsWith('cppos> ls')).toBe(true)
+    expect(term().textContent).not.toContain('\b')
+    wrapper.unmount()
+  })
+
+  it('replays an erase split across the history window boundary', async () => {
+    const { wrapper, vm, term } = mountConsole()
+    vm.push('a'.repeat(PAGE) + 'x\b \b' + 'z'.repeat(WINDOW - 3))
+    Object.defineProperty(term(), 'scrollHeight', { value: 500 })
+    term().scrollTop = 0
+    await wrapper.find('.term').trigger('scroll')
+    expect(term().textContent).not.toContain('x')
+    expect(term().textContent?.startsWith('a')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('applies queued erasures when jumping to the latest output', async () => {
+    const { wrapper, vm, term } = mountConsole()
+    vm.push('cppos> lx')
+    Object.defineProperty(term(), 'scrollHeight', { value: 500 })
+    await wrapper.find('.term').trigger('scroll')
+    vm.push('\b \bs')
+    await wrapper.vm.$nextTick()
+    expect(term().textContent).toBe('cppos> lx')
+    await wrapper.find('.term-jump').trigger('click')
+    expect(term().textContent).toBe('cppos> ls')
+    wrapper.unmount()
+  })
+
   it('trims the DOM window once history passes WINDOW + PAGE', () => {
     const { wrapper, vm, term } = mountConsole()
     const filler = 'x'.repeat(WINDOW + PAGE + 1)

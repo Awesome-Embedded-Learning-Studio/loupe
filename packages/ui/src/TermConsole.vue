@@ -78,11 +78,35 @@ const segmentNodes = (segments: TermSegment[]): Node[] =>
 const paletteColor = (color: string): string =>
   color.startsWith('p') ? (TERM_PALETTE[Number(color.slice(1))] ?? 'inherit') : color
 
+// Serial shells erase the last cell with BS SPACE BS. Apply each BS to
+// the visible tail so the echo can span feeds, styled nodes or a replay.
+const render = (target: HTMLElement, segments: TermSegment[]): void => {
+  if (!segments.some(({ text }) => text.includes('\b'))) {
+    target.append(...segmentNodes(segments))
+    return
+  }
+  for (const { text, style } of segments) {
+    const runs = text.split('\b')
+    for (const [index, run] of runs.entries()) {
+      if (index > 0) {
+        const node = target.lastChild
+        const tail = node?.textContent ?? ''
+        if (node && tail && !/[\r\n]$/.test(tail)) {
+          const remaining = tail.replace(/.$/u, '')
+          if (remaining) node.textContent = remaining
+          else node.remove()
+        }
+      }
+      if (run) target.append(...segmentNodes([{ text: run, style }]))
+    }
+  }
+}
+
 /** Appends parsed segments to the DOM and keeps the viewport pinned. */
 const appendSegments = (segments: TermSegment[]): void => {
   const el = body.value
   if (el === null || segments.length === 0) return
-  el.append(...segmentNodes(segments))
+  render(el, segments)
   if (history.length - domStart > WINDOW + PAGE) {
     // Unmount the oldest pages; the history string keeps everything.
     domStart = history.length - WINDOW
@@ -104,7 +128,8 @@ const mountTail = (): void => {
   const el = body.value
   if (el === null) return
   parser = new AnsiStreamParser(styleAt(domStart))
-  el.replaceChildren(...segmentNodes(parser.feed(history.slice(domStart))))
+  el.replaceChildren()
+  render(el, parser.feed(history.slice(domStart, history.length - backlog.value)))
   if (pinned) el.scrollTop = el.scrollHeight
 }
 
@@ -129,8 +154,8 @@ const flushBacklog = (): void => {
 
 const jumpToLatest = (): void => {
   pinned = true
-  backlog.value = 0
   if (history.length - domStart > WINDOW) {
+    backlog.value = 0
     domStart = history.length - WINDOW
     mountTail()
     return
@@ -152,11 +177,14 @@ const onScroll = (): void => {
     const page = history.slice(from, domStart)
     domStart = from
     older.value = domStart
-    const pageParser = new AnsiStreamParser(styleAt(from))
-    const fragment = document.createDocumentFragment()
-    fragment.append(...segmentNodes(pageParser.feed(page)))
     const before = el.scrollHeight
-    el.insertBefore(fragment, el.firstChild)
+    // A BS at the window boundary may erase a character in the older page.
+    if (history.slice(from, history.length - backlog.value).includes('\b')) {
+      mountTail()
+    } else {
+      const pageParser = new AnsiStreamParser(styleAt(from))
+      el.prepend(...segmentNodes(pageParser.feed(page)))
+    }
     el.scrollTop += el.scrollHeight - before // keep the viewport steady
   }
 }
