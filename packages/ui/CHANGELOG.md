@@ -1,5 +1,13 @@
 # @aels/loupe-ui
 
+## 0.2.2
+
+### Patch Changes
+
+- [`c298894`](https://github.com/Awesome-Embedded-Learning-Studio/loupe/commit/c2988947d2bbe28a3a3ec8de392d9baad9b23db3) Thanks [@Charliechen114514](https://github.com/Charliechen114514)! - Fix IssueBoard so it follows dark mode on an ancestor without applying its color variables to the surrounding page.
+- Updated dependencies []:
+  - @aels/wasm-runtime-host@0.2.2
+
 ## 0.2.1
 
 ### Patch Changes
