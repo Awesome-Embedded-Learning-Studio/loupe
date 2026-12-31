@@ -44,6 +44,30 @@ async function mountBoard(props: { repo: string; en?: boolean }) {
 }
 
 describe('IssueBoard', () => {
+  it('scopes the dark palette to boards inside a dark ancestor', async () => {
+    const repo = 'acme/widget'
+    loadRepoIssues.mockResolvedValue({ repo, items: [], at: Date.now(), cached: false })
+    const lightHost = document.createElement('div')
+    const darkHost = document.createElement('div')
+    darkHost.className = 'dark'
+    document.body.append(lightHost, darkHost)
+    const light = mount(IssueBoard, { props: { repo }, attachTo: lightHost })
+    const dark = mount(IssueBoard, { props: { repo }, attachTo: darkHost })
+    const background = (el: Element) => getComputedStyle(el).getPropertyValue('--ib-bg').trim()
+    try {
+      await flushPromises()
+      expect(background(light.element)).not.toBe('')
+      expect(background(dark.element)).not.toBe('')
+      expect(background(dark.element)).not.toBe(background(light.element))
+      expect(background(darkHost)).toBe('')
+    } finally {
+      light.unmount()
+      dark.unmount()
+      lightHost.remove()
+      darkHost.remove()
+    }
+  })
+
   it('renders one card per open issue, newest update first', async () => {
     loadRepoIssues.mockResolvedValue({
       repo: 'acme/widget',

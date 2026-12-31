@@ -306,7 +306,7 @@ onMounted(() => void load())
   font-size: 13px;
   color: var(--ib-text-1);
 }
-:global(.dark) .issue-board {
+.dark .issue-board {
   --ib-brand-1: #85d689;
   --ib-brand-2: #6fbe75;
   --ib-brand-soft: rgba(133, 214, 137, 0.13);
